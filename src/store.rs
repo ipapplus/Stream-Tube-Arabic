@@ -6,7 +6,7 @@ use parking_lot::{Mutex, RwLock};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -300,10 +300,8 @@ fn settings_file() -> PathBuf {
 /// takes the settings with it, and a field that no longer parses (a type changed
 /// between versions) only resets that one field instead of all of them.
 fn load_settings() -> Settings {
-    let from_file = std::fs::read_to_string(settings_file())
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .filter(|v| v.is_object());
+    let path = settings_file();
+    let from_file = read_settings_file(&path);
     let raw = from_file.or_else(|| {
         load_setting_json::<serde_json::Value>("settings").map(|v| match v {
             serde_json::Value::String(t) => serde_json::from_str(&t).unwrap_or(serde_json::Value::Null),
@@ -313,8 +311,8 @@ fn load_settings() -> Settings {
     let Some(raw) = raw else { return Settings::default() };
     let s = settings_from_value(raw);
     // the file is the copy that survives; write it the first time
-    if !settings_file().exists() {
-        let _ = write_settings_file(&s);
+    if !path.exists() {
+        let _ = write_settings_file(&path, &s);
     }
     s
 }
@@ -343,11 +341,15 @@ pub(crate) fn settings_from_value(raw: serde_json::Value) -> Settings {
     serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_default()
 }
 
-fn write_settings_file(s: &Settings) -> Result<()> {
-    let path = settings_file();
+fn read_settings_file(path: &Path) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<serde_json::Value>(&text).ok().filter(|value| value.is_object())
+}
+
+fn write_settings_file(path: &Path, s: &Settings) -> Result<()> {
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(s)?)?;
-    std::fs::rename(&tmp, &path)?;
+    std::fs::rename(&tmp, path)?;
     Ok(())
 }
 
@@ -386,7 +388,7 @@ pub fn update_settings(f: impl FnOnce(&mut Settings)) {
     let _w = WRITE.lock();
     let mut s = (*settings_snapshot()).clone();
     f(&mut s);
-    let _ = write_settings_file(&s);
+    let _ = write_settings_file(&settings_file(), &s);
     let _ = save_setting_json("settings", &s);
     let mut current = settings_lock().write();
     if current.history_enabled != s.history_enabled {
@@ -1551,6 +1553,23 @@ pub fn set_rating(video_id: &str, r: i8) {
 #[cfg(test)]
 mod settings_tests {
     use super::*;
+
+    #[test]
+    fn interface_language_survives_reloading_the_settings_file() {
+        let path = data_dir().join("app-language-test.json");
+        for preference in [AppLanguage::Arabic, AppLanguage::English, AppLanguage::System] {
+            let settings = Settings {
+                app_language: preference,
+                language: "ja".into(),
+                ..Settings::default()
+            };
+            write_settings_file(&path, &settings).unwrap();
+            let restored = settings_from_value(read_settings_file(&path).unwrap());
+            assert_eq!(restored.app_language, preference);
+            assert_eq!(restored.language, "ja");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn theater_settings_round_trip_and_default_to_off() {

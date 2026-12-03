@@ -1,6 +1,6 @@
 use crate::api::innertube::{self, EXPLORE};
-use crate::i18n::{t, tf};
 use crate::api::types::*;
+use crate::i18n::{t, tf};
 use crate::store;
 use crate::ui::cards::*;
 use crate::ui::widgets::*;
@@ -133,9 +133,10 @@ fn recently_uploaded() -> anyhow::Result<Vec<Item>> {
         .into_iter()
         .take(120)
         .map(|(ts, mut v)| {
-            // a saved feed keeps the "2 days ago" it was fetched with; say it from
-            // the upload time instead, so the dates match the order
-            v.published_text = Some(crate::api::json::relative_from_ts(ts));
+            // Format from the timestamp when the card renders so a cached feed
+            // also follows language changes and the age doesn't go stale.
+            v.published_ts = Some(ts);
+            v.published_text = None;
             Item::Video(v)
         })
         .collect())
@@ -212,7 +213,7 @@ fn render_feed_row(row: &FeedRow, items: &[Item], card_width: Pixels, cx: &mut A
     match row {
         FeedRow::Cards { indices, gap } => grid(
             indices.iter().map(|&index| grid_item(&items[index], card_width, true, cx)).collect(),
-            card_width,
+            cx,
         ).flex_nowrap().pb(*gap).into_any_element(),
         FeedRow::Shorts { indices, gap } => {
             let p = pal(cx);
@@ -222,10 +223,22 @@ fn render_feed_row(row: &FeedRow, items: &[Item], card_width: Pixels, cx: &mut A
                 .w_full()
                 .gap_4()
                 .pb(*gap)
-                .child(div().flex().items_center().gap_2().child(icon("zap").text_color(p.accent)).child(section_title("Shorts", cx)))
-                .child(div().flex().gap_4().overflow_hidden().children(
-                    indices.iter().filter_map(|&index| items[index].as_video()).map(|video| shorts_card(video, px(200.), cx)),
-                ))
+                .child(
+                    div()
+                        .flex_row_dir(cx)
+                        .items_center()
+                        .gap_2()
+                        .child(icon("zap").text_color(p.accent))
+                        .child(section_title(t("Shorts"), cx)),
+                )
+                .child(
+                    div().flex_row_dir(cx).gap_4().overflow_hidden().children(
+                        indices
+                            .iter()
+                            .filter_map(|&index| items[index].as_video())
+                            .map(|video| shorts_card(video, px(200.), cx)),
+                    ),
+                )
                 .into_any_element()
         }
         FeedRow::Loading { gap } => div().pb(*gap).child(spinner(cx)).into_any_element(),
@@ -494,7 +507,7 @@ impl Render for HomePage {
         let rem = window.rem_size();
         let width = content_width(cx);
         let (columns, card_width) = grid_columns(width, 300.0, rem);
-        let mut chips = div().flex().gap_3().py_3().px_6().bg(p.bg).child(
+        let mut chips = div().flex_row_dir(cx).gap_3().py_3().px_6().bg(p.bg).child(
             chip(
                 "chip-all",
                 if crate::api::auth::signed_in() || crate::api::web::connected() || !store::subscriptions().is_empty() {
@@ -530,7 +543,10 @@ impl Render for HomePage {
             let on = crate::ui::music::on(cx);
             chips = chips.child(div().flex_1()).child(
                 chip("chip-music-mode", t(if on { "Leave music mode" } else { "Music mode" }), on, cx)
-                    .on_click(move |_, _, cx| crate::ui::music::set(!on, cx)),
+                .role(Role::Button)
+                .accessibility_id("chip-music-mode")
+                .aria_label(t(if on { "Leave music mode" } else { "Music mode" }))
+                .on_click(move |_, _, cx| crate::ui::music::set(!on, cx)),
             );
         }
         let message = |content: AnyElement| {

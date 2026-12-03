@@ -1,7 +1,8 @@
 //! Video / channel / playlist cards in YouTube desktop style.
 use super::*;
-use crate::i18n::{t, tf};
 use crate::api::types::*;
+use crate::i18n::{t, tf};
+use crate::metrics::{self, MetricKind};
 use crate::store;
 use crate::ui::app::{MenuItem, Route, navigate, open_in_new_tab, open_menu};
 use crate::ui::widgets::has_text_selection;
@@ -71,34 +72,51 @@ pub fn branded(v: &VideoItem, cx: &mut App) -> (String, String) {
 
 // ───────────────────────── shared pieces ─────────────────────────
 
-pub fn meta_line(v: &VideoItem) -> String {
+fn video_metadata(v: &VideoItem, label: Div, cx: &App) -> Div {
     let s = store::settings_snapshot();
     let mut parts = Vec::new();
     if !s.hide_view_counts {
-        if let Some(vw) = &v.views_text {
-            parts.push(vw.clone());
+        if let Some(vw) = metrics::from_text_selectable(MetricKind::Views, v.views_text.as_deref())
+        {
+            parts.push(vw);
         }
     }
     if v.is_live {
         if parts.is_empty() {
             parts.push(t("LIVE").into());
         }
+    } else if crate::i18n::language() == crate::i18n::AppLanguage::Arabic
+        && let Some(ts) = v.published_ts
+    {
+        parts.push(crate::api::json::relative_from_ts(ts));
     } else if let Some(p) = &v.published_text {
         parts.push(p.clone());
     } else if let Some(ts) = v.published_ts {
         parts.push(crate::api::json::relative_from_ts(ts));
     }
-    parts.join(", ")
+    if LayoutDirection::global(cx).is_rtl() {
+        label.flex_row_dir(cx).gap_1().overflow_hidden().children(
+            parts.into_iter().enumerate().map(|(index, text)| {
+                div()
+                    .min_w_0()
+                    .gap_1()
+                    .flex_row_dir(cx)
+                    .when(index > 0, |d| d.child("·"))
+                    .child(div().min_w_0().truncate().child(text))
+            }),
+        )
+    } else {
+        label.child(parts.join(", "))
+    }
 }
 
 fn badge(v: &VideoItem, cx: &App) -> Option<AnyElement> {
-    let _ = cx;
     let (text, bg): (String, Hsla) = if v.is_live {
         (t("LIVE").into(), rgb(0xcc0000).into())
     } else if v.is_upcoming {
         (t("UPCOMING").into(), hsla(0., 0., 0., 0.8))
     } else if v.is_short && v.duration_text.is_none() {
-        ("SHORTS".into(), hsla(0., 0., 0., 0.8))
+        (t("SHORTS").into(), hsla(0., 0., 0., 0.8))
     } else {
         (v.duration_text.clone()?, hsla(0., 0., 0., 0.8))
     };
@@ -106,7 +124,7 @@ fn badge(v: &VideoItem, cx: &App) -> Option<AnyElement> {
         div()
             .absolute()
             .bottom_1()
-            .right_1()
+            .inset_e(rems(0.25), cx)
             .px_1()
             .rounded_sm()
             .bg(bg)
@@ -388,11 +406,19 @@ fn watch_route(v: &VideoItem) -> Route {
 }
 
 fn video_title(id: impl Into<ElementId>, title: String) -> Stateful<Div> {
+    use unicode_bidi::{BidiClass, bidi_class};
+
+    let left_to_right = title.chars().find_map(|ch| match bidi_class(ch) {
+        BidiClass::L => Some(true),
+        BidiClass::R | BidiClass::AL => Some(false),
+        _ => None,
+    }) == Some(true);
     let title = SharedString::from(title);
     let full_title = title.clone();
     div()
         .id("video-title")
         .text_ellipsis().line_clamp(2)
+        .when(left_to_right, |d| d.text_left())
         .tooltip(move |window, cx| Tooltip::new(full_title.clone()).max_w(px(420.)).build(window, cx))
         .child(gpui_kit::base::SelectableText::new(id, title))
 }
@@ -431,7 +457,6 @@ pub fn video_card(v: &VideoItem, width: Pixels, show_channel: bool, cx: &mut App
     let h = width * (9. / 16.);
     let route = watch_route(v);
     let channel_route = v.channel_id.clone().map(Route::Channel);
-    let meta = meta_line(v);
     let show_avatar = show_channel && !store::settings_snapshot().hide_channel_avatars;
     div()
         .id(SharedString::from(format!("vc-{}", v.id)))
@@ -455,7 +480,7 @@ pub fn video_card(v: &VideoItem, width: Pixels, show_channel: bool, cx: &mut App
         .child(thumbnail(v, thumb, width, h, px(12.), cx))
         .child(
             div()
-                .flex()
+                .flex_row_dir(cx)
                 .gap_3()
                 .w_full()
                 .when(show_avatar, |d| {
@@ -506,7 +531,11 @@ pub fn video_card(v: &VideoItem, width: Pixels, show_channel: bool, cx: &mut App
                                     .child(gpui_kit::base::SelectableText::new(SharedString::from(format!("vcn-{}", v.id)), v.channel_name.clone())),
                             )
                         })
-                        .child(div().text_sm().text_color(p.text2).truncate().child(meta)),
+                        .child(video_metadata(
+                            v,
+                            div().text_sm().text_color(p.text2).truncate(),
+                            cx,
+                        )),
                 )
                 .child(more_button(SharedString::from(format!("vm-{}", v.id)), v, cx)),
         )
@@ -543,7 +572,7 @@ pub fn shorts_card(v: &VideoItem, width: Pixels, cx: &mut App) -> AnyElement {
         .child(thumbnail(v, thumb, width, h, px(12.), cx))
         .child(
             div()
-                .flex()
+                .flex_row_dir(cx)
                 .gap_1()
                 .child(
                     div()
@@ -552,7 +581,13 @@ pub fn shorts_card(v: &VideoItem, width: Pixels, cx: &mut App) -> AnyElement {
                         .flex_1()
                         .min_w_0()
                         .child(video_title(SharedString::from(format!("sct-{}", v.id)), title).text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text))
-                        .when_some(v.views_text.clone(), |d, vt| d.child(div().text_xs().text_color(p.text2).child(vt))),
+                        .when_some(
+                            metrics::from_text_selectable(
+                                MetricKind::Views,
+                                v.views_text.as_deref(),
+                            ),
+                            |d, vt| d.child(div().text_xs().text_color(p.text2).child(vt)),
+                        ),
                 )
                 .child(more_button(SharedString::from(format!("sm-{}", v.id)), v, cx)),
         )
@@ -566,12 +601,11 @@ pub fn video_row(v: &VideoItem, thumb_w: Pixels, cx: &mut App) -> AnyElement {
     let (title, thumb) = branded(v, cx);
     let route = watch_route(v);
     let channel_route = v.channel_id.clone().map(Route::Channel);
-    let meta = meta_line(v);
     div()
         .id(SharedString::from(format!("vr-{}", v.id)))
         .on_hover(prefetch_hover(&v.id))
         .relative()
-        .flex()
+        .flex_row_dir(cx)
         .gap_4()
         .w_full()
         .cursor_pointer()
@@ -595,18 +629,18 @@ pub fn video_row(v: &VideoItem, thumb_w: Pixels, cx: &mut App) -> AnyElement {
                 .gap_1()
                 .child(
                     div()
-                        .flex()
+                        .flex_row_dir(cx)
                         .gap_2()
                         .child(video_title(SharedString::from(format!("vrt-{}", v.id)), title).flex_1().text_lg().text_color(p.text))
                         .child(more_button(SharedString::from(format!("vrm-{}", v.id)), v, cx)),
                 )
-                .child(div().text_xs().text_color(p.text2).child(meta))
+                .child(video_metadata(v, div().text_xs().text_color(p.text2), cx))
                 .when(!v.channel_name.is_empty(), |d| {
                     let cr = channel_route.clone();
                     d.child(
                         div()
                             .id(SharedString::from(format!("vrc-{}", v.id)))
-                            .flex()
+                            .flex_row_dir(cx)
                             .items_center()
                             .gap_2()
                             .py_2()
@@ -658,7 +692,7 @@ pub fn compact_row(v: &VideoItem, thumb_size: Size<Pixels>, active: bool, on_cli
     div()
         .id(SharedString::from(format!("cr-{}", v.id)))
         .on_hover(prefetch_hover(&v.id))
-        .flex()
+        .flex_row_dir(cx)
         .gap_2()
         .w_full()
         .p_1()
@@ -706,7 +740,11 @@ pub fn compact_row(v: &VideoItem, thumb_size: Size<Pixels>, active: bool, on_cli
                         })
                         .child(gpui_kit::base::SelectableText::new(SharedString::from(format!("crn-{}", v.id)), v.channel_name.clone()))
                 })
-                .child(div().text_xs().text_color(p.text2).truncate().child(meta_line(v))),
+                .child(video_metadata(
+                    v,
+                    div().text_xs().text_color(p.text2).truncate(),
+                    cx,
+                )),
         )
         .child(more_button_with(SharedString::from(format!("crm-{}", v.id)), v, extra, cx))
         .into_any_element()
@@ -721,7 +759,7 @@ pub fn channel_row(c: &ChannelItem, thumb_w: Pixels, cx: &mut App) -> AnyElement
     let c2 = c.clone();
     div()
         .id(SharedString::from(format!("ch-{}", c.id)))
-        .flex()
+        .flex_row_dir(cx)
         .items_center()
         .gap_4()
         .w_full()
@@ -742,16 +780,31 @@ pub fn channel_row(c: &ChannelItem, thumb_w: Pixels, cx: &mut App) -> AnyElement
                 .min_w_0()
                 .gap_1()
                 .child(div().text_lg().text_color(p.text).child(gpui_kit::base::SelectableText::new(SharedString::from(format!("chr-n-{}", c.id)), c.name.clone())))
-                .child(
-                    div().text_xs().text_color(p.text2).child(gpui_kit::base::SelectableText::new(
-                        SharedString::from(format!("chr-m-{}", c.id)),
-                        [c.handle.clone(), c.subscribers_text.clone().filter(|_| !store::settings_snapshot().hide_subscriber_counts), c.video_count_text.clone()]
-                            .into_iter()
-                            .flatten()
-                            .collect::<Vec<_>>()
-                            .join(" • "),
-                    )),
-                )
+                .child({
+                    let subscribers = c
+                        .subscribers_text
+                        .as_deref()
+                        .filter(|_| !store::settings_snapshot().hide_subscriber_counts);
+                    let parts = [
+                        c.handle.clone(),
+                        metrics::from_text_selectable(MetricKind::Subscribers, subscribers),
+                        metrics::from_text_selectable(
+                            MetricKind::Videos,
+                            c.video_count_text.as_deref(),
+                        ),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" • ");
+                    div()
+                        .text_xs()
+                        .text_color(p.text2)
+                        .child(gpui_kit::base::SelectableText::new(
+                            SharedString::from(format!("chr-m-{}", c.id)),
+                            parts,
+                        ))
+                })
                 .when_some(c.description.clone(), |d, s| {
                     d.child(div().text_xs().text_color(p.text2).text_ellipsis().line_clamp(2).child(gpui_kit::base::SelectableText::new(SharedString::from(format!("chr-d-{}", c.id)), s)))
                 }),
@@ -829,7 +882,13 @@ pub fn channel_card(c: &ChannelItem, width: Pixels, cx: &mut App) -> AnyElement 
         })
         .child(avatar(c.avatar.as_deref(), px(104.), &c.name, cx))
         .child(div().text_base().text_color(p.text).text_center().text_ellipsis().line_clamp(1).child(gpui_kit::base::SelectableText::new(SharedString::from(format!("ccn-{}", c.id)), c.name.clone())))
-        .when_some(c.subscribers_text.clone().filter(|_| !store::settings_snapshot().hide_subscriber_counts), |d, s| d.child(div().text_xs().text_color(p.text2).child(s)))
+        .when_some(
+            c.subscribers_text
+                .as_deref()
+                .filter(|_| !store::settings_snapshot().hide_subscriber_counts)
+                .and_then(|s| metrics::from_text_selectable(MetricKind::Subscribers, Some(s))),
+            |d, s| d.child(div().text_xs().text_color(p.text2).child(s)),
+        )
         .child(subscribe_button(SharedString::from(format!("ccs-{}", c.id)), c, subscribed, cx))
         .into_any_element()
 }
@@ -912,7 +971,14 @@ pub fn playlist_thumb(thumb: Option<String>, count: Option<String>, w: Pixels, h
                         .text_xs()
                         .text_color(white())
                         .child(icon("list-video").size_3().text_color(white()))
-                        .child(count.unwrap_or_default()),
+                        .child(
+                            count
+                                .map(|c| {
+                                    metrics::from_text(MetricKind::PlaylistVideos, Some(c.as_str()))
+                                        .unwrap_or(c)
+                                })
+                                .unwrap_or_default(),
+                        ),
                 ),
         )
 }
@@ -922,7 +988,7 @@ pub fn playlist_row(pl: &PlaylistItem, thumb_w: Pixels, cx: &mut App) -> AnyElem
     let id = pl.id.clone();
     div()
         .id(SharedString::from(format!("pr-{}", pl.id)))
-        .flex()
+        .flex_row_dir(cx)
         .gap_4()
         .w_full()
         .cursor_pointer()
@@ -957,8 +1023,14 @@ pub fn grid_item(item: &Item, width: Pixels, show_channel: bool, cx: &mut App) -
 }
 
 /// Grid layout: computes columns from available width.
-pub fn grid(items: Vec<AnyElement>, _avail: Pixels) -> Div {
-    div().flex().flex_wrap().gap_x_4().gap_y(grid_row_gap()).w_full().children(items)
+pub fn grid(items: Vec<AnyElement>, cx: &App) -> Div {
+    div()
+        .flex_row_dir(cx)
+        .flex_wrap()
+        .gap_x_4()
+        .gap_y(grid_row_gap())
+        .w_full()
+        .children(items)
 }
 
 pub fn grid_row_gap() -> Pixels {

@@ -1,14 +1,15 @@
 use crate::api::innertube::{self, SearchFilter};
-use crate::i18n::t;
 use crate::api::json::compact_number;
 use crate::api::services;
 use crate::api::types::*;
+use crate::i18n::{self, t};
+use crate::metrics::{self, MetricKind};
 use crate::player::controller::{Player, PlayerEvent, player};
 use crate::store;
 use crate::ui::app::{Route, UiState, navigate};
-use crate::ui::*;
 use crate::ui::pages::watch::{reply_count_label, reply_parents, thread_branch};
 use crate::ui::widgets::{Load, comment_body, has_text_selection, selectable_text};
+use crate::ui::*;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -419,7 +420,13 @@ impl ShortsPage {
         }
         let mut col = div().flex().flex_col().child(me);
         for (k, &j) in kids.iter().enumerate() {
-            col = col.child(thread_branch(self.reply_subtree(list, parents, j, cx), k + 1 == kids.len(), 24., p.border));
+            col = col.child(thread_branch(
+                self.reply_subtree(list, parents, j, cx),
+                k + 1 == kids.len(),
+                24.,
+                p.border,
+                cx,
+            ));
         }
         col.into_any_element()
     }
@@ -484,7 +491,20 @@ impl ShortsPage {
                             .gap_3()
                             .text_xs()
                             .text_color(p.text2)
-                            .child(div().flex().items_center().gap_1().child(icon("thumbs-up").size_4().text_color(p.text2)).child(c.likes.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(icon("thumbs-up").size_4().text_color(p.text2))
+                                    .child(
+                                        metrics::from_text(
+                                            MetricKind::Likes,
+                                            Some(c.likes.as_str()),
+                                        )
+                                        .unwrap_or_else(|| c.likes.clone()),
+                                    ),
+                            )
                             .when(c.hearted, |d| d.child(icon("heart").size_4().text_color(rgb(0xff0033))))
                             .children(toggle),
                     ),
@@ -498,15 +518,41 @@ impl ShortsPage {
         };
         let mut col = div().flex().flex_col();
         match r {
-            None => col = col.child(thread_branch(spinner(cx).into_any_element(), true, size, p.border)),
-            Some(Err(e)) => col = col.child(thread_branch(div().text_xs().text_color(p.text2).child(e).into_any_element(), true, size, p.border)),
+            None => {
+                col = col.child(thread_branch(
+                    spinner(cx).into_any_element(),
+                    true,
+                    size,
+                    p.border,
+                    cx,
+                ))
+            }
+            Some(Err(e)) => {
+                col = col.child(thread_branch(
+                    div()
+                        .text_xs()
+                        .text_color(p.text2)
+                        .child(e)
+                        .into_any_element(),
+                    true,
+                    size,
+                    p.border,
+                    cx,
+                ))
+            }
             Some(Ok((list, cont))) => {
                 // replies to replies nest under the reply they answer
                 let parents = reply_parents(&list);
                 let roots: Vec<usize> = (0..list.len()).filter(|&i| parents[i].is_none()).collect();
                 for (k, &i) in roots.iter().enumerate() {
                     let last = k + 1 == roots.len() && cont.is_none();
-                    col = col.child(thread_branch(self.reply_subtree(&list, &parents, i, cx), last, size, p.border));
+                    col = col.child(thread_branch(
+                        self.reply_subtree(&list, &parents, i, cx),
+                        last,
+                        size,
+                        p.border,
+                        cx,
+                    ));
                 }
                 if let Some(tok) = cont {
                     col = col.child(thread_branch(
@@ -522,6 +568,7 @@ impl ShortsPage {
                         true,
                         size,
                         p.border,
+                        cx,
                     ));
                 }
             }
@@ -851,11 +898,21 @@ impl Render for ShortsPage {
         let edge_nav = yt_layout && st.shorts_edge_nav;
         let show_subscribe = yt_layout && st.shorts_show_subscribe;
         let show_dislike = !yt_layout || st.shorts_show_dislike;
+        let vote_label = |kind, value| {
+            if i18n::language() == crate::i18n::AppLanguage::Arabic {
+                metrics::count(kind, value)
+            } else {
+                compact_number(value)
+            }
+        };
         let dislike_btn = show_dislike.then(|| {
             action_on(
                 "sh-dislike",
                 "thumbs-down",
-                votes.as_ref().map(|v| compact_number(v.dislikes + (rating == -1) as u64)).unwrap_or_else(|| t("Dislike").into()),
+                votes
+                    .as_ref()
+                    .map(|v| vote_label(MetricKind::Dislikes, v.dislikes + (rating == -1) as u64))
+                    .unwrap_or_else(|| t("Dislike").into()),
                 rating == -1,
                 cx,
             )
@@ -878,15 +935,58 @@ impl Render for ShortsPage {
                         description: None,
                     })
                 });
-            let subs_text = ch.as_ref().and_then(|c| c.subscribers_text.clone()).filter(|s| !s.is_empty() && !store::settings_snapshot().hide_subscriber_counts);
+            let subs_text = ch
+                .as_ref()
+                .and_then(|c| c.subscribers_text.as_deref())
+                .filter(|s| !s.is_empty() && !store::settings_snapshot().hide_subscriber_counts)
+                .and_then(|s| metrics::from_text_selectable(MetricKind::Subscribers, Some(s)));
             let sub_btn = if show_subscribe {
                 ch.as_ref().map(|c| crate::ui::cards::subscribe_button("sh-sub".into(), c, store::is_subscribed(&c.id), cx))
             } else {
                 None
             };
             let meta_line = meta.filter(|_| yt_layout).and_then(|m| {
-                let parts: Vec<&str> = [m.views_text.as_str(), m.date_text.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
-                (!parts.is_empty()).then(|| parts.join(" • "))
+                let views = metrics::from_text(MetricKind::Views, Some(m.views_text.as_str()));
+                let date = (!m.date_text.is_empty()).then(|| m.date_text.as_str());
+                if views.is_none() && date.is_none() {
+                    return None;
+                }
+                if LayoutDirection::global(cx).is_rtl() {
+                    // Date precedes the count in Arabic. Each value is a separate
+                    // element with display-only isolation; the source strings in
+                    // the model and history are never rewritten.
+                    let mut row = div().flex_row_dir(cx).items_center().gap_1();
+                    if let Some(d) = date {
+                        row = row.child(
+                            div()
+                                .id(SharedString::from(format!("sh-date-{}", v.id)))
+                                .child(i18n::isolate_ltr(d)),
+                        );
+                        if views.is_some() {
+                            row = row.child("•");
+                        }
+                    }
+                    if let Some(vt) = views {
+                        row = row.child(
+                            div()
+                                .id(SharedString::from(format!("sh-views-{}", v.id)))
+                                .child(vt),
+                        );
+                    }
+                    Some(row.text_xs().text_color(p.text2).into_any_element())
+                } else {
+                    let joined = [m.views_text.as_str(), m.date_text.as_str()]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" • ");
+                    Some(
+                        selectable_text(SharedString::from(format!("sh-meta-{}", v.id)), joined)
+                            .text_xs()
+                            .text_color(p.text2)
+                            .into_any_element(),
+                    )
+                }
             });
             div()
                 .w(info_width)
@@ -931,7 +1031,7 @@ impl Render for ShortsPage {
                 )
                 .when_some(sub_btn, |d, btn| d.child(div().flex().items_center().child(btn)))
                 .child(title(p.text))
-                .when_some(meta_line, |d, t| d.child(selectable_text(SharedString::from(format!("sh-meta-{}", v.id)), t).text_xs().text_color(p.text2)))
+                .when_some(meta_line, |d, t| d.child(t))
         });
         div()
             .id("shorts")
@@ -960,8 +1060,19 @@ impl Render for ShortsPage {
                             "thumbs-up",
                             votes
                                 .as_ref()
-                                .map(|v| compact_number(v.likes + (rating == 1) as u64))
-                                .or_else(|| self.meta.get(&v.id).and_then(|w| w.likes_text.clone()).filter(|s| s.chars().any(|c| c.is_ascii_digit())))
+                                .map(|v| {
+                                    vote_label(MetricKind::Likes, v.likes + (rating == 1) as u64)
+                                })
+                                .or_else(|| {
+                                    self.meta
+                                        .get(&v.id)
+                                        .and_then(|w| w.likes_text.clone())
+                                        .filter(|s| s.chars().any(|c| c.is_ascii_digit()))
+                                        .map(|s| {
+                                            metrics::from_text(MetricKind::Likes, Some(&s))
+                                                .unwrap_or(s)
+                                        })
+                                })
                                 .unwrap_or_else(|| t("Like").into()),
                             rating == 1,
                             cx,
@@ -970,17 +1081,35 @@ impl Render for ShortsPage {
                     )
                     .when_some(dislike_btn, |d, btn| d.child(btn))
                     .child({
-                        let n = self.meta.get(&v.id).and_then(|w| w.comment_count_text.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| t("Comments").into());
-                        action("sh-comments", "message-square", n, cx).on_click(cx.listener(|t, _, _, cx| {
-                            if t.show_comments {
-                                t.show_comments = false;
-                                cx.notify();
-                            } else {
-                                t.open_comments(cx);
-                            }
-                        }))
+                        let n = self
+                            .meta
+                            .get(&v.id)
+                            .and_then(|w| w.comment_count_text.as_deref())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Comments");
+                        let label = metrics::from_text(MetricKind::Comments, Some(n))
+                            .unwrap_or_else(|| t(n).to_string());
+                        action("sh-comments", "message-square", label, cx).on_click(cx.listener(
+                            |t, _, _, cx| {
+                                if t.show_comments {
+                                    t.show_comments = false;
+                                    cx.notify();
+                                } else {
+                                    t.open_comments(cx);
+                                }
+                            },
+                        ))
                     })
-                    .child(action("sh-share", "share-2", t("Share").into(), cx).on_click(move |_, _, cx| copy_to_clipboard(format!("https://youtube.com/shorts/{share_id}"), cx)))
+                    .child(
+                        action("sh-share", "share-2", t("Share").into(), cx).on_click(
+                            move |_, _, cx| {
+                                copy_to_clipboard(
+                                    format!("https://youtube.com/shorts/{share_id}"),
+                                    cx,
+                                )
+                            },
+                        ),
+                    )
                     .child(action("sh-watch", "monitor-play", t("Open video").into(), cx).on_click(move |_, window, cx| {
                         navigate(Route::Watch { id: watch_id.clone(), playlist: None, start: None }, window, cx)
                     })),
