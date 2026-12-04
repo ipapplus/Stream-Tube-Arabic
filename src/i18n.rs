@@ -503,6 +503,20 @@ mod tests {
     }
 
     #[test]
+    fn arabic_interface_round_trips_and_translates() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"app_language":"ar","language":"en"}"#).unwrap();
+        assert_eq!(settings.app_language, AppLanguage::Arabic);
+        assert_eq!(
+            serde_json::to_value(settings).unwrap()["app_language"],
+            "ar"
+        );
+        for key in ["Settings", "Home", "Subscribe"] {
+            assert_ne!(AppLanguage::Arabic.translate(key), key);
+        }
+    }
+
+    #[test]
     fn arabic_messages_isolate_mixed_direction_arguments() {
         assert_eq!(
             format_template("نتائج البحث عن «{0}»", &[&"Rust 2026"], true),

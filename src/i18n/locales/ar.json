@@ -974,5 +974,17 @@
   "Options": "الخيارات",
   "Reloading the video": "جارٍ إعادة تحميل الفيديو",
   "Reset": "إعادة الضبط",
-  "Troubleshoot playback issue": "استكشاف مشكلة التشغيل وإصلاحها"
+  "Troubleshoot playback issue": "استكشاف مشكلة التشغيل وإصلاحها",
+  "MP4 (H.264 + AAC, 1080p)": "MP4 (H.264 + AAC، 1080p)",
+  "Members only": "للأعضاء فقط",
+  "Import from FreeTube": "استيراد من FreeTube",
+  "Choose FreeTube's settings.db": "اختر ملف settings.db الخاص بـ FreeTube",
+  "Imported {0} blocked channels": "تم استيراد {0} من القنوات المحظورة",
+  "No new blocked channels in this file": "لا توجد قنوات محظورة جديدة في هذا الملف",
+  "Next": "التالي",
+  "Default view": "العرض العادي",
+  "Full screen": "ملء الشاشة",
+  "{0} seconds": "{0} ثوانٍ",
+  "1 second": "ثانية واحدة",
+  "Hide members-only videos": "إخفاء الفيديوهات المخصّصة للأعضاء فقط"
 }

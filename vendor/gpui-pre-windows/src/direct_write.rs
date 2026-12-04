@@ -583,14 +583,14 @@ impl DirectWriteState {
                 break_ligatures = !break_ligatures;
             }
 
+            let mut placed_runs: Vec<(f32, f32, ShapedRun)> = Vec::new();
             let mut metrics = DWRITE_TEXT_METRICS::default();
             text_layout.GetMetrics(&mut metrics)?;
-            let mut runs = Vec::new();
             let mut renderer_context = RendererContext {
                 text_system: self,
                 components,
                 index_converter: StringIndexConverter::new(text),
-                runs: &mut runs,
+                runs: &mut placed_runs,
                 layout: &text_layout,
             };
             text_layout.Draw(
@@ -599,15 +599,36 @@ impl DirectWriteState {
                 0.0,
                 0.0,
             )?;
-            // Draw callbacks can arrive out of visual order in a bidi paragraph.
-            runs.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+            let min_x = placed_runs
+                .iter()
+                .map(|(left, _, _)| *left)
+                .fold(f32::INFINITY, f32::min);
+            let min_x = if min_x.is_finite() { min_x } else { 0.0 };
+            let max_x = placed_runs
+                .iter()
+                .map(|(_, right, _)| *right)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let max_x = if max_x.is_finite() { max_x } else { 0.0 };
+            placed_runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let runs = placed_runs
+                .into_iter()
+                .map(|(_, _, mut run)| {
+                    if min_x != 0.0 {
+                        for glyph in &mut run.glyphs {
+                            glyph.position.x -= px(min_x);
+                        }
+                    }
+                    run
+                })
+                .collect();
+            let width = px((max_x - min_x).max(0.0));
 
             Ok(LineLayout {
                 font_size,
-                width: px(metrics.widthIncludingTrailingWhitespace),
+                width: width.max(px(metrics.widthIncludingTrailingWhitespace)),
                 ascent,
                 descent,
-                runs: runs.into_iter().map(|(_, run)| run).collect(),
+                runs,
                 len: text.len(),
             })
         }
@@ -1202,7 +1223,7 @@ struct RendererContext<'t, 'a, 'b> {
     text_system: &'t mut DirectWriteState,
     components: &'a DirectWriteComponents,
     index_converter: StringIndexConverter<'a>,
-    runs: &'b mut Vec<(f32, ShapedRun)>,
+    runs: &'b mut Vec<(f32, f32, ShapedRun)>,
     layout: &'b IDWriteTextLayout,
 }
 
@@ -1394,7 +1415,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                     index: context.index_converter.utf8_ix,
                     is_emoji: false,
                 };
-                context.runs.push((metrics.left, ShapedRun { font_id, glyphs: vec![glyph] }));
+                context.runs.push((metrics.left, metrics.left + metrics.width, ShapedRun { font_id, glyphs: vec![glyph] }));
             }
         } else {
             let color_font = unsafe { font_face.IsColorFont().as_bool() };
@@ -1470,7 +1491,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 }
                 glyph_idx += cluster_glyph_count;
             }
-            let run_left = if rtl { pen_x } else { baselineoriginx };
+            let (run_left, run_right) = if rtl { (pen_x, baselineoriginx) } else { (baselineoriginx, pen_x) };
             if rtl {
                 glyphs.reverse();
                 // Keep base glyphs before their marks in each cluster so GPUI
@@ -1480,7 +1501,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 }
             }
             if !glyphs.is_empty() {
-                context.runs.push((run_left, ShapedRun { font_id, glyphs }));
+                context.runs.push((run_left, run_right, ShapedRun { font_id, glyphs }));
             }
         }
         Ok(())
@@ -1878,6 +1899,31 @@ mod tests {
         indices.dedup();
         assert_eq!(indices, text.char_indices().map(|(i, _)| i).collect::<Vec<_>>(), "{g:?}");
         assert!(x_of(&g, 0) > x_of(&g, 5) && x_of(&g, 5) > x_of(&g, 8), "{g:?}");
+
+        // Real Arabic relative timestamp: "قبل 5 أيام" reads RTL with "قبل" rightmost, "5" middle, "أيام" leftmost.
+        let text = "قبل 5 أيام";
+        let q_ix = 0;
+        let five_ix = text.find('5').unwrap();
+        let a_ix = text.find('أ').unwrap();
+        let g = glyphs(&layout_of(text));
+        assert!(
+            x_of(&g, q_ix) > x_of(&g, five_ix) && x_of(&g, five_ix) > x_of(&g, a_ix),
+            "{g:?}"
+        );
+
+        // Leading number + Arabic views + comma + Arabic relative time ("9 ألف, قبل 9 ساعات").
+        let text = "9 ألف, قبل 9 ساعات";
+        let n1_ix = 0;
+        let alf_ix = text.find('أ').unwrap();
+        let qabl_ix = text.find('ق').unwrap();
+        let saat_ix = text.find('س').unwrap();
+        let g = glyphs(&layout_of(text));
+        assert!(
+            x_of(&g, n1_ix) > x_of(&g, alf_ix)
+                && x_of(&g, alf_ix) > x_of(&g, qabl_ix)
+                && x_of(&g, qabl_ix) > x_of(&g, saat_ix),
+            "{g:?}"
+        );
         Ok(())
     }
 
