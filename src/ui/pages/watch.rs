@@ -468,8 +468,8 @@ impl WatchPage {
                             channel_id: Some(w.channel.id.clone()).filter(|c| !c.is_empty()),
                             channel_avatar: w.channel.avatar.clone(),
                             thumbnail: innertube::default_thumb(&w.id),
-                            views_text: Some(w.views_text.clone()),
-                            published_text: Some(w.date_text.clone()),
+                            views_text: Some(w.views_text.clone()).filter(|text| !text.trim().is_empty()),
+                            published_text: Some(w.date_text.clone()).filter(|text| !text.trim().is_empty()),
                             is_live: w.is_live,
                             ..Default::default()
                         };
@@ -479,6 +479,9 @@ impl WatchPage {
                                 p.heatmap = heatmap;
                                 let dur = p.video.as_ref().and_then(|v| v.duration_secs);
                                 let mut v = full.clone();
+                                if let Some(previous) = &p.video {
+                                    v.fill_missing_card_details(previous);
+                                }
                                 v.duration_secs = dur.or(Some(p.duration as u64));
                                 v.duration_text = v.duration_secs.filter(|d| *d > 0).map(crate::api::json::format_duration);
                                 if p.channel_id.is_none() {
@@ -1386,7 +1389,8 @@ impl WatchPage {
                                 div()
                                     .id(SharedString::from(format!("cr-btn-{}", c.id)))
                                     .flex_row_dir(cx)
-                                    .self_start()
+                                    .when(LayoutDirection::global(cx).is_rtl(), |d| d.self_end())
+                                    .when(!LayoutDirection::global(cx).is_rtl(), |d| d.self_start())
                                     .items_center()
                                     .gap_2()
                                     .px_3()
@@ -1511,9 +1515,11 @@ impl WatchPage {
         let (top, new) = (data.sort_top_token.clone(), data.sort_new_token.clone());
         let mut col = div().flex().flex_col().gap_6().pt_6().child(
             div()
-                .flex()
+                .flex_row_dir(cx)
+                .flex_wrap()
                 .items_center()
-                .gap_6()
+                .gap_x_6()
+                .gap_y_2()
                 .child(
                     div()
                         .text_xl()
@@ -1531,7 +1537,8 @@ impl WatchPage {
                 )
                 .child(
                     div()
-                        .flex()
+                        .flex_row_dir(cx)
+                        .flex_wrap()
                         .gap_2()
                         .when_some(top, |d, t| {
                             d.child(chip("c-top", translate("Top"), !sort_new && !timed, cx).on_click(cx.listener(move |this, _, _, cx| {

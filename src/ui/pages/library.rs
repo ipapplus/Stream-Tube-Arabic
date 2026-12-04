@@ -393,6 +393,28 @@ pub struct LibraryPage {
 impl LibraryPage {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut s = Self { scroll: ScrollHandle::new(), yt: None };
+        // Older installations and imported histories can have only part of the
+        // metadata. Look up the cards shown here, one at a time, off the UI thread.
+        let missing = store::history_list("", 6)
+            .into_iter()
+            .filter(|entry| entry.video.missing_card_details())
+            .map(|entry| entry.video.id)
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            cx.spawn(async move |this, cx| {
+                for id in missing {
+                    let changed = blocking(move || {
+                        let Ok(watch) = crate::api::innertube::watch_next(&id, None) else {
+                            return false;
+                        };
+                        store::history_fill_details(&watch.into_card_details())
+                    }).await;
+                    if changed && this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }).detach();
+        }
         if crate::api::auth::signed_in() {
             s.yt = Some(Load::Loading);
             cx.spawn(async move |this, cx| {
@@ -488,6 +510,7 @@ impl Render for LibraryPage {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_row_dir(cx)
                                     .items_center()
                                     .justify_between()
                                     .child(section_title(translate("History"), cx))

@@ -22,6 +22,7 @@ pub struct ChannelPage {
     search: Entity<InputState>,
     searching: Option<String>,
     serial: u64,
+    requested_details: std::collections::HashSet<String>,
     /// the channel description is shown in full
     about_open: bool,
     _sub: Subscription,
@@ -60,6 +61,7 @@ impl ChannelPage {
             search,
             searching: None,
             serial: 0,
+            requested_details: Default::default(),
             about_open: false,
             _sub: sub,
         };
@@ -90,6 +92,7 @@ impl ChannelPage {
                             store::subscribe(&cp.info.id, &cp.info.name, cp.info.avatar.as_deref());
                         }
                         this.data = Load::Ready(ChannelPage0 { info: cp.info, banner: cp.banner, tabs });
+                        this.load_card_details(cx);
                     }
                     Err(e) => this.data = Load::Error(e.to_string()),
                 }
@@ -121,6 +124,7 @@ impl ChannelPage {
                         this.tab_items = Load::Ready(cp.page.items);
                         this.continuation = cp.page.continuation;
                         this.sort_chips = cp.sort_chips;
+                        this.load_card_details(cx);
                     }
                     Err(e) => this.tab_items = Load::Error(e.to_string()),
                 }
@@ -165,6 +169,7 @@ impl ChannelPage {
                         }
                         this.tab_items = Load::Ready(p.items);
                         this.continuation = p.continuation;
+                        this.load_card_details(cx);
                     }
                     Err(e) => this.tab_items = Load::Error(e.to_string()),
                 }
@@ -200,6 +205,41 @@ impl ChannelPage {
         })
         .detach();
         cx.notify();
+    }
+
+    fn load_card_details(&mut self, cx: &mut Context<Self>) {
+        let Some(items) = self.tab_items.ready() else { return };
+        // Only supplement the first visible cards, and never request the same
+        // video twice during a channel visit. The grid is usable immediately.
+        let ids = items.iter().take(12).filter_map(Item::as_video)
+            .filter(|video| !video.is_upcoming && video.missing_card_details())
+            .filter(|video| self.requested_details.insert(video.id.clone()))
+            .map(|video| video.id.clone())
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            for id in ids {
+                let details = blocking(move || innertube::watch_next(&id, None).ok()
+                    .map(WatchInfo::into_card_details)).await;
+                if let Some(details) = details {
+                    if this.update(cx, |this, cx| {
+                        if let Some(video) = this.tab_items.ready_mut().into_iter().flatten().find_map(|item| {
+                            match item {
+                                Item::Video(video) if video.id == details.id => Some(video),
+                                _ => None,
+                            }
+                        }) {
+                            video.fill_missing_card_details(&details);
+                            cx.notify();
+                        }
+                    }).is_err() {
+                        break;
+                    }
+                }
+            }
+        }).detach();
     }
 
     fn load_more(&mut self, cx: &mut Context<Self>) {

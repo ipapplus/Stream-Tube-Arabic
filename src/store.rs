@@ -818,9 +818,18 @@ pub fn history_add(v: &VideoItem) {
         return;
     }
     let result = (|| -> Result<()> {
-        let j = serde_json::to_string(v)?;
         let mut conn = db().lock();
         let tx = conn.transaction()?;
+        let mut video = v.clone();
+        if video.missing_card_details() || video.title.is_empty() {
+            let previous: Option<String> = tx
+                .query_row("SELECT json FROM history WHERE video_id=?1", [&v.id], |row| row.get(0))
+                .optional()?;
+            if let Some(previous) = previous.and_then(|json| serde_json::from_str(&json).ok()) {
+                video.fill_missing_card_details(&previous);
+            }
+        }
+        let j = serde_json::to_string(&video)?;
         tx.execute(
             "INSERT INTO history(video_id, json, watched_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(video_id) DO UPDATE SET json=excluded.json, watched_at=excluded.watched_at",
@@ -835,20 +844,35 @@ pub fn history_add(v: &VideoItem) {
     }
 }
 
-/// Fills in a history entry saved before its details were known (a Short from
-/// the Shorts feed has no title until its page loads), keeping when it was
-/// watched. Entries that already have a title are left alone.
-pub fn history_fill_details(v: &VideoItem) {
-    if !settings_snapshot().history_enabled || v.title.is_empty() {
-        return;
+/// Fill gaps in an existing history entry without changing its position or playback progress.
+pub fn history_fill_details(v: &VideoItem) -> bool {
+    if !settings_snapshot().history_enabled {
+        return false;
     }
-    let Ok(j) = serde_json::to_string(v) else { return };
-    let conn = db().lock();
-    if let Err(error) = conn.execute(
-        "UPDATE history SET json=?2 WHERE video_id=?1 AND json_extract(json, '$.title') = ''",
-        params![v.id, j],
-    ) {
-        eprintln!("streamtube: could not update watch history: {error}");
+    let result = (|| -> Result<bool> {
+        let conn = db().lock();
+        let previous: Option<String> = conn
+            .query_row("SELECT json FROM history WHERE video_id=?1", [&v.id], |row| row.get(0))
+            .optional()?;
+        let Some(previous) = previous else { return Ok(false) };
+        let mut video: VideoItem = serde_json::from_str(&previous)?;
+        let original = video.clone();
+        video.fill_missing_card_details(v);
+        if video == original {
+            return Ok(false);
+        }
+        conn.execute(
+            "UPDATE history SET json=?2 WHERE video_id=?1",
+            params![v.id, serde_json::to_string(&video)?],
+        )?;
+        Ok(true)
+    })();
+    match result {
+        Ok(changed) => changed,
+        Err(error) => {
+            eprintln!("streamtube: could not update watch history: {error}");
+            false
+        }
     }
 }
 

@@ -152,6 +152,7 @@ pub struct HomePage {
     loading_more: bool,
     scroll: ListState,
     chip_scroll: ScrollHandle,
+    chip_direction: Option<LayoutDirection>,
     rows: Arc<Vec<FeedRow>>,
     row_size: (Pixels, Pixels),
     serial: u64,
@@ -255,6 +256,7 @@ impl HomePage {
             loading_more: false,
             scroll: ListState::new(0, ListAlignment::Top, px(0.)),
             chip_scroll: ScrollHandle::new(),
+            chip_direction: None,
             rows: Arc::default(),
             row_size: (px(0.), px(0.)),
             serial: 0,
@@ -560,6 +562,22 @@ impl Render for HomePage {
                     .on_click(move |_, _, cx| crate::ui::music::set(!on, cx))
                     .into_any_element(),
             );
+        }
+        let direction = LayoutDirection::global(cx);
+        let rtl = direction.is_rtl();
+        if rtl {
+            // Keep physical left/right scrolling while presenting the logical first chip on the right.
+            chips.reverse();
+            chips.insert(0, div().flex_1().into_any_element());
+            chips.push(div().flex_none().w_0().into_any_element());
+        }
+        if self.chip_direction != Some(direction) {
+            self.chip_direction = Some(direction);
+            self.chip_scroll.set_offset(point(px(0.), px(0.)));
+            if rtl {
+                self.chip_scroll.scroll_to_item(chips.len() - 1);
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
+            }
         }
         let message = |content: AnyElement| {
             div().absolute().inset_0().px_6().pt_2().pb_24().child(content).into_any_element()

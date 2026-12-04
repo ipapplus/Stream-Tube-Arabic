@@ -2183,7 +2183,8 @@ impl PlayerView {
                 .gap_3()
                 .ps(px(16.), cx)
                 .pe(px(16.), cx)
-                .h_10()
+                .min_h(px(40.))
+                .py_2()
                 .w_full()
                 .cursor_pointer()
                 .text_sm()
@@ -2192,6 +2193,7 @@ impl PlayerView {
                 .child(
                     div()
                         .w_5()
+                        .flex_none()
                         .when_some(icon_name.map(str::to_string), |d, n| {
                             d.child(icon(&n).size_5().text_color(white()))
                         })
@@ -2204,12 +2206,14 @@ impl PlayerView {
                     d.child(
                         div()
                             .min_w_0()
+                            .max_w(relative(0.48))
                             .text_color(hsla(0., 0., 1., 0.7))
                             .text_end(cx)
                             .child(v),
                     )
                     .child(
                         icon(menu_forward_chevron(direction))
+                            .flex_none()
                             .size_4()
                             .text_color(white()),
                     )
@@ -2249,7 +2253,8 @@ impl PlayerView {
             .absolute()
             .right_3()
             .bottom(px(64.))
-            .w(px(300.))
+            .w(px(340.))
+            .max_w(relative(0.94))
             .max_h(px(380.))
             .overflow_y_scroll()
             .py_2()

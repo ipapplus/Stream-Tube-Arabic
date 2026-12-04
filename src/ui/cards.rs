@@ -80,7 +80,7 @@ pub fn branded(v: &VideoItem, cx: &mut App) -> (String, String) {
 
 // ───────────────────────── shared pieces ─────────────────────────
 
-fn video_metadata(v: &VideoItem, label: Div, cx: &App) -> Div {
+fn video_metadata(v: &VideoItem, label: Div, separate_lines: bool, cx: &App) -> Div {
     let s = store::settings_snapshot();
     let mut parts = Vec::new();
     if !s.hide_view_counts {
@@ -97,20 +97,20 @@ fn video_metadata(v: &VideoItem, label: Div, cx: &App) -> Div {
         && let Some(ts) = v.published_ts
     {
         parts.push(crate::api::json::relative_from_ts(ts));
-    } else if let Some(p) = &v.published_text {
-        parts.push(p.clone());
+    } else if let Some(p) = v.published_text.as_deref().filter(|text| !text.trim().is_empty()) {
+        parts.push(p.to_owned());
     } else if let Some(ts) = v.published_ts {
         parts.push(crate::api::json::relative_from_ts(ts));
     }
     if LayoutDirection::global(cx).is_rtl() {
-        label.flex_row_dir(cx).gap_1().overflow_hidden().children(
-            parts.into_iter().enumerate().map(|(index, text)| {
-                div()
-                    .min_w_0()
-                    .gap_1()
-                    .flex_row_dir(cx)
-                    .when(index > 0, |d| d.child("·"))
-                    .child(div().min_w_0().truncate().child(text))
+        let label = if separate_lines {
+            label.flex().flex_col().items_end()
+        } else {
+            label.flex_row_dir(cx).flex_wrap().gap_x_2()
+        };
+        label.text_start(cx).children(
+            parts.into_iter().map(|text| {
+                div().max_w_full().text_start(cx).child(crate::i18n::isolate_ascii(text))
             }),
         )
     } else {
@@ -530,10 +530,19 @@ pub fn video_card(v: &VideoItem, width: Pixels, show_channel: bool, cx: &mut App
                         .min_w_0()
                         .gap_1()
                         .child(
-                            video_title(SharedString::from(format!("vct-{}", v.id)), title)
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text),
+                            div()
+                                .flex_row_dir(cx)
+                                .min_w_0()
+                                .gap_2()
+                                .child(
+                                    video_title(SharedString::from(format!("vct-{}", v.id)), title)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.text),
+                                )
+                                .child(more_button(SharedString::from(format!("vm-{}", v.id)), v, cx)),
                         )
                         .when(show_channel && !v.channel_name.is_empty(), |d| {
                             let cr = channel_route.clone();
@@ -543,7 +552,10 @@ pub fn video_card(v: &VideoItem, width: Pixels, show_channel: bool, cx: &mut App
                                     .text_sm()
                                     .text_color(p.text2)
                                     .hover(move |s| s.text_color(p.text))
-                                    .truncate()
+                                    .text_start(cx)
+                                    .text_ellipsis()
+                                    .line_clamp(2)
+                                    .overflow_hidden()
                                     .on_click(move |_, window, cx| {
                                         cx.stop_propagation();
                                         if has_text_selection(window, cx) {
@@ -558,12 +570,12 @@ pub fn video_card(v: &VideoItem, width: Pixels, show_channel: bool, cx: &mut App
                         })
                         .child(video_metadata(
                             v,
-                            div().text_sm().text_color(p.text2).truncate(),
+                            div().text_sm().text_color(p.text2),
+                            width < px(250.),
                             cx,
                         ))
                         .children(members_only_label(v, p)),
-                )
-                .child(more_button(SharedString::from(format!("vm-{}", v.id)), v, cx)),
+                ),
         )
         .into_any_element()
 }
@@ -660,7 +672,7 @@ pub fn video_row(v: &VideoItem, thumb_w: Pixels, cx: &mut App) -> AnyElement {
                         .child(video_title(SharedString::from(format!("vrt-{}", v.id)), title).flex_1().text_lg().text_color(p.text))
                         .child(more_button(SharedString::from(format!("vrm-{}", v.id)), v, cx)),
                 )
-                .child(video_metadata(v, div().text_xs().text_color(p.text2), cx))
+                .child(video_metadata(v, div().text_xs().text_color(p.text2), false, cx))
                 .children(members_only_label(v, p))
                 .when(!v.channel_name.is_empty(), |d| {
                     let cr = channel_route.clone();
@@ -769,7 +781,8 @@ pub fn compact_row(v: &VideoItem, thumb_size: Size<Pixels>, active: bool, on_cli
                 })
                 .child(video_metadata(
                     v,
-                    div().text_xs().text_color(p.text2).truncate(),
+                    div().text_xs().text_color(p.text2),
+                    false,
                     cx,
                 ))
                 .children(members_only_label(v, p)),

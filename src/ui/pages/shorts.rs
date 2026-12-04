@@ -296,7 +296,12 @@ impl ShortsPage {
                             if v.channel_avatar.is_none() {
                                 v.channel_avatar = w.channel.avatar.clone();
                             }
-                            // it went into the history before its title was known
+                            v.fill_missing_card_details(&VideoItem {
+                                views_text: Some(w.views_text.clone()).filter(|text| !text.trim().is_empty()),
+                                published_text: Some(w.date_text.clone()).filter(|text| !text.trim().is_empty()),
+                                ..Default::default()
+                            });
+                            // It can enter history before any of these details are known.
                             store::history_fill_details(v);
                         }
                         t.meta.insert(id.clone(), w);
@@ -803,12 +808,12 @@ impl ShortsPage {
             .border_color(p.border)
             .child(
                 div()
-                    .flex()
+                    .flex_row_dir(cx)
                     .items_center()
                     .justify_between()
                     .child(
                         div()
-                            .flex()
+                            .flex_row_dir(cx)
                             .items_baseline()
                             .gap_2()
                             .child(div().text_base().font_weight(FontWeight::BOLD).text_color(p.text).child(t("Comments")))
@@ -820,7 +825,7 @@ impl ShortsPage {
                     }))),
             )
             .when(top_tok.is_some() || new_tok.is_some(), |d| {
-                d.child(div().flex().gap_2().child(sort_chip("sh-cm-top", t("Top"), top_tok, cx)).child(sort_chip("sh-cm-new", t("Newest"), new_tok, cx)))
+                d.child(div().flex_row_dir(cx).flex_wrap().gap_2().child(sort_chip("sh-cm-top", t("Top"), top_tok, cx)).child(sort_chip("sh-cm-new", t("Newest"), new_tok, cx)))
             });
         let mut body = div().id("sh-cm-list").flex_1().min_h_0().overflow_y_scroll().px_4().py_3().flex().flex_col().gap_4();
         // like the watch page: write a comment, or what it takes to be able to
