@@ -51,7 +51,9 @@ impl HistoryPage {
             yt_head: HashSet::new(),
             yt_revision: 0,
         };
-        refresh_current(cx, true);
+        if !crate::incognito::active() {
+            refresh_current(cx, true);
+        }
         s.update_snapshot(cx);
         cx.observe_global::<AccountHistory>(|this, cx| this.update_snapshot(cx)).detach();
         s
@@ -269,6 +271,9 @@ fn loading_row(cx: &App) -> Div {
 
 impl Render for HistoryPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if crate::incognito::active() {
+            return incognito_state("Watch and search history are paused while Incognito is on.", cx).into_any_element();
+        }
         localize_placeholder(&self.filter, "Search history", window, cx);
         let p = pal(cx);
         let s = store::settings_snapshot();
@@ -381,6 +386,7 @@ impl Render for HistoryPage {
                     .child(div().flex_row_dir(cx).gap_8().child(list).child(side)),
             ),
         )
+        .into_any_element()
     }
 }
 
@@ -404,6 +410,9 @@ impl LibraryPage {
             cx.spawn(async move |this, cx| {
                 for id in missing {
                     let changed = blocking(move || {
+                        if crate::incognito::active() {
+                            return false;
+                        }
                         let Ok(watch) = crate::api::innertube::watch_next(&id, None) else {
                             return false;
                         };
@@ -435,6 +444,9 @@ impl LibraryPage {
 
 impl Render for LibraryPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if crate::incognito::active() {
+            return incognito_state("Playlists and history are hidden while Incognito is on.", cx).into_any_element();
+        }
         let p = pal(cx);
         let width = content_width(cx);
         let (_, w) = grid_columns(width, 260.0, window.rem_size());
@@ -567,5 +579,6 @@ impl Render for LibraryPage {
                     )
                 }),
         )
+        .into_any_element()
     }
 }

@@ -236,7 +236,19 @@ pub fn check_now(manual: bool, cx: &mut App) {
 
 /// Startup check, a few seconds after launch.
 pub fn check_on_startup(cx: &mut App) {
-    if !store::settings_snapshot().check_updates {
+    let settings = store::settings_snapshot();
+    #[cfg(windows)]
+    if settings.delete_installer_after_update {
+        // The running version confirms this installer is no longer needed.
+        // Leave other versions, incomplete downloads and user files alone.
+        let installer = store::data_dir()
+            .join("update")
+            .join(format!("StreamTube-{}-setup.exe", current_version()));
+        std::thread::spawn(move || {
+            let _ = std::fs::remove_file(installer);
+        });
+    }
+    if !settings.check_updates {
         return;
     }
     cx.spawn(async move |cx| {
